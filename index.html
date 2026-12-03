@@ -261,7 +261,7 @@ async function syncFromCloud() {
     setSyncStatus('Cloud OK');
   } catch (e) {
     console.warn('Cloud fetch failed:', e.message);
-    setSyncStatus('Offline Mode');
+    setSyncStatus('Err: ' + e.message.slice(0,22)); console.error(e);
   }
 }
 
