@@ -2,6 +2,7 @@ name: Build Android APK
 on:
   push:
     branches: [ main ]
+  workflow_dispatch:
 
 jobs:
   build:
@@ -11,21 +12,24 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - name: Setup Capacitor if missing
-        run: |
-          if [ ! -f package.json ]; then
-            npm init -y
-            npm install @capacitor/core @capacitor/cli @capacitor/android
-            npx cap init "RetailPOS" "com.shop.retailpos" --web-dir=www
-            npx cap add android
-          else
-            npm install
-            npx cap sync android
-          fi
+          cache: 'npm'
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
+      - name: Setup Fresh Capacitor Android
+        run: |
+          mkdir -p www
+          if [ ! -f package.json ]; then
+            npm init -y
+          fi
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          if [ ! -f capacitor.config.json ] && [ ! -f capacitor.config.ts ]; then
+            npx cap init "Retail POS" "com.retailpos.app" --web-dir=www
+          fi
+          rm -rf android
+          npx cap add android
+          npx cap sync android
       - name: Build Debug APK
         run: |
           cd android
