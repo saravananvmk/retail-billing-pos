@@ -19,6 +19,7 @@ jobs:
       - name: Setup Fresh Capacitor Android
         run: |
           mkdir -p www
+          cp index.html www/index.html
           if [ ! -f package.json ]; then
             npm init -y
           fi
