@@ -1,0 +1,37 @@
+name: Build Android APK
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Setup Capacitor if missing
+        run: |
+          if [ ! -f package.json ]; then
+            npm init -y
+            npm install @capacitor/core @capacitor/cli @capacitor/android
+            npx cap init "RetailPOS" "com.shop.retailpos" --web-dir=www
+            npx cap add android
+          else
+            npm install
+            npx cap sync android
+          fi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - name: Build Debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: retail-billing-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
