@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Multi-Shop Retail POS</title>
+  <link rel="stylesheet" href="css/app.css" />
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body>
+  <div id="authView" class="container">
+    <div class="card">
+      <h2>Retail POS — Login / Register</h2>
+      <p class="hint">Sign in with Google or register/login with Mobile OTP.</p>
+      <div class="row"><button class="accent" onclick="AuthService.signInWithGoogle()">Continue with Google</button></div>
+      <hr style="border:none;border-top:1px solid var(--border);margin:14px 0;" />
+      <h2>Mobile OTP Login / Register</h2>
+      <div class="row">
+        <input id="authPhone" placeholder="+919876543210" />
+        <button onclick="AuthService.sendPhoneOtp(document.getElementById('authPhone').value)">Send OTP</button>
+      </div>
+      <div id="otpVerifyBox" class="row hidden">
+        <input id="authOtp" placeholder="Enter 6-digit OTP" />
+        <button class="accent" onclick="AuthService.verifyPhoneOtp(document.getElementById('authPhone').value, document.getElementById('authOtp').value)">Verify OTP</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="onboardingView" class="container hidden">
+    <div class="card">
+      <h2>Create Your Retail Shop</h2>
+      <div class="row"><input id="onboardShopName" placeholder="Shop Name" /></div>
+      <div class="row"><input id="onboardShopPhone" placeholder="Shop Phone" /><input id="onboardShopGstin" placeholder="GSTIN" /></div>
+      <div class="row">
+        <button class="accent" onclick="AuthService.createShop(document.getElementById('onboardShopName').value, document.getElementById('onboardShopPhone').value, document.getElementById('onboardShopGstin').value, (s) => AppController.onShopReady(s))">Create Shop</button>
+        <button class="secondary" onclick="AuthService.signOut()">Logout</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="appShell" class="hidden">
+    <header><h1 id="shopTitle">Retail POS</h1><span id="syncBadge" class="badge">Ready</span></header>
+    <div class="container">
+      <section id="tab-billing">
+        <div class="card">
+          <h2>Create Bill</h2>
+          <div class="row">
+            <select id="billItemSelect"></select>
+            <input id="billQty" type="number" min="1" value="1" />
+            <button onclick="BillingModule.addToCart()">Add</button>
+          </div>
+          <table><thead><tr><th>Item</th><th class="right">Qty</th><th class="right">Price</th><th class="right">Total</th><th></th></tr></thead><tbody id="cartBody"></tbody></table>
+          <div class="total-box"><span>Grand Total</span><span id="cartTotal">₹0.00</span></div>
+          <div class="row" style="margin-top:12px;">
+            <input id="customerName" placeholder="Customer name" />
+            <input id="customerPhone" placeholder="Phone" />
+            <button class="accent" onclick="BillingModule.saveBill()">Save Bill</button>
+          </div>
+        </div>
+      </section>
+      <section id="tab-inventory" class="hidden">
+        <div class="card">
+          <h2>Add / Update Stock</h2>
+          <div class="row">
+            <input id="itemName" placeholder="Item name" />
+            <input id="itemPrice" type="number" min="0" step="0.01" placeholder="Price" />
+            <input id="itemStock" type="number" min="0" placeholder="Stock" />
+            <button onclick="InventoryModule.saveItem()">Save Item</button>
+          </div>
+        </div>
+        <div class="card"><h2>Inventory Stock</h2><table><thead><tr><th>Item</th><th class="right">Price</th><th class="right">Stock</th><th></th></tr></thead><tbody id="inventoryBody"></tbody></table></div>
+      </section>
+      <section id="tab-history" class="hidden">
+        <div class="card">
+          <h2>Shop Details</h2>
+          <div class="row"><input id="shopNameInput" placeholder="Shop name" /><input id="shopPhoneInput" placeholder="Phone" /><input id="shopGstinInput" placeholder="GSTIN" /></div>
+          <div class="row">
+            <button onclick="HistoryModule.saveSettings()">Save Shop</button>
+            <button class="accent" onclick="AppController.onShopReady(ShopStore.state.shop)">Sync Cloud</button>
+            <button class="secondary" onclick="AuthService.signOut()">Logout</button>
+          </div>
+          <div class="summary-grid" style="margin-top:10px;">
+            <div class="stat"><div class="stat-label">Total Bills</div><div class="stat-val" id="totalBillsCount">0</div></div>
+            <div class="stat"><div class="stat-label">Total Sales</div><div class="stat-val" id="totalSalesAmount">₹0.00</div></div>
+          </div>
+        </div>
+        <div class="card"><h2>Saved Bills</h2><div id="billsList"></div></div>
+      </section>
+    </div>
+    <nav class="bottom-nav">
+      <button id="nav-billing" class="active" onclick="AppController.switchTab('billing')">Billing</button>
+      <button id="nav-inventory" onclick="AppController.switchTab('inventory')">Inventory</button>
+      <button id="nav-history" onclick="AppController.switchTab('history')">Bills & Shop</button>
+    </nav>
+  </div>
+
+  <script src="js/config.js"></script><script src="js/auth.js"></script><script src="js/db.js"></script>
+  <script src="js/billing.js"></script><script src="js/inventory.js"></script><script src="js/history.js"></script><script src="js/app.js"></script>
+</body>
+</html>

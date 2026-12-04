@@ -1,0 +1,8 @@
+{
+  "appId": "com.retailpos.app",
+  "appName": "Retail POS",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  }
+}
