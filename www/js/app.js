@@ -1,27 +1,306 @@
-(function () {
-  window.AppController = {
-    switchTab(tab) {
-      ['billing', 'inventory', 'history'].forEach(t => {
-        document.getElementById('tab-' + t).classList.toggle('hidden', t !== tab);
-        document.getElementById('nav-' + t).classList.toggle('active', t === tab);
-      });
-      this.renderAll();
-    },
-    renderAll() {
-      const shop = window.ShopStore.state.shop;
-      document.getElementById('shopTitle').textContent = (shop && shop.name) || 'Retail POS';
-      window.BillingModule.render();
-      window.InventoryModule.render();
-      window.HistoryModule.render();
-    },
-    async onShopReady(shop) {
-      window.ShopStore.loadLocal(shop);
-      this.renderAll();
-      await window.ShopStore.syncFromCloud();
-      this.renderAll();
+import * as shopMod from './shop.js';
+import * as invMod from './inventory.js';
+import {
+  calculateCartTotals,
+  addOrUpdateCartItem,
+  setCartItemQty,
+  removeCartItem,
+  createInvoice
+} from './billing.js';
+
+let cart = [];
+let variantsCache = [];
+
+const $ = (id) => document.getElementById(id);
+
+function showStatus(msg, isError = false) {
+  const bar = $('statusBar');
+  bar.style.display = 'block';
+  bar.style.background = isError ? '#fef2f2' : '#eef2ff';
+  bar.style.color = isError ? '#991b1b' : '#1e3a8a';
+  bar.textContent = msg;
+}
+
+function getCurrentShopId() {
+  return (
+    $('shopSelect').value ||
+    (shopMod.getActiveShopId ? shopMod.getActiveShopId() : localStorage.getItem('active_shop_id'))
+  );
+}
+
+function setCurrentShopId(shopId) {
+  if (!shopId) return;
+  localStorage.setItem('active_shop_id', shopId);
+  if (shopMod.setActiveShopId) shopMod.setActiveShopId(shopId);
+}
+
+async function initShops() {
+  try {
+    const fetchShopsFn = shopMod.getUserShops || shopMod.listShops || shopMod.fetchShops;
+    const shops = fetchShopsFn ? await fetchShopsFn() : [];
+    const select = $('shopSelect');
+    select.innerHTML = '';
+
+    const savedId = getCurrentShopId();
+    for (const s of shops || []) {
+      const opt = document.createElement('option');
+      opt.value = s.id;
+      opt.textContent = s.shop_name || s.name || s.id;
+      if (s.id === savedId) opt.selected = true;
+      select.appendChild(opt);
     }
-  };
-  document.addEventListener('DOMContentLoaded', () => {
-    window.AuthService.init((s) => window.AppController.onShopReady(s));
+
+    if (select.value) {
+      setCurrentShopId(select.value);
+      await refreshInventory();
+    }
+  } catch (err) {
+    showStatus(`Shop load error: ${err.message}`, true);
+  }
+}
+
+async function handleCreateShop() {
+  const shop_name = $('newShopName').value.trim();
+  const phone = $('newShopPhone').value.trim();
+  const address = $('newShopAddress').value.trim();
+  const gstin = $('newShopGstin').value.trim();
+
+  if (!shop_name) return showStatus('Shop name enter pannunga.', true);
+
+  try {
+    const createFn = shopMod.createShop || shopMod.addShop;
+    if (!createFn) throw new Error('shop.js createShop function missing.');
+    const created = await createFn({ shop_name, phone, address, gstin });
+    if (created?.id) setCurrentShopId(created.id);
+    $('newShopName').value = '';
+    $('newShopPhone').value = '';
+    $('newShopAddress').value = '';
+    $('newShopGstin').value = '';
+    await initShops();
+    showStatus(`Shop created: ${shop_name}`);
+  } catch (err) {
+    showStatus(`Create shop error: ${err.message}`, true);
+  }
+}
+
+async function refreshInventory() {
+  const shopId = getCurrentShopId();
+  if (!shopId) return;
+
+  try {
+    const listFn = invMod.listVariants || invMod.getInventory || invMod.listProductsWithVariants;
+    variantsCache = listFn ? (await listFn(shopId)) || [] : [];
+    renderInventoryTable(variantsCache);
+  } catch (err) {
+    showStatus(`Inventory load error: ${err.message}`, true);
+  }
+}
+
+function renderInventoryTable(rows) {
+  const container = $('inventoryList');
+  if (!rows.length) {
+    container.innerHTML = '<p style="font-size:13px;color:#6b7280;">No variants found for selected shop.</p>';
+    return;
+  }
+
+  container.innerHTML = `
+    <table>
+      <thead>
+        <tr>
+          <th>Item</th>
+          <th>Var</th>
+          <th>Code</th>
+          <th>₹</th>
+          <th>Stk</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rows.slice(0, 25).map((v) => {
+          const title = v.product_name || v.products?.name || v.name || 'Item';
+          const varLabel = [v.size, v.color].filter(Boolean).join('/');
+          const code = v.barcode || v.sku || '-';
+          return `
+            <tr>
+              <td>${title}</td>
+              <td>${varLabel || '-'}</td>
+              <td>${code}</td>
+              <td>₹${Number(v.selling_price || 0).toFixed(2)}</td>
+              <td>${v.stock_qty ?? 0}</td>
+              <td><button type="button" data-add-var="${v.id}">+ Cart</button></td>
+            </tr>
+          `;
+        }).join('')}
+      </tbody>
+    </table>
+  `;
+
+  container.querySelectorAll('[data-add-var]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const found = variantsCache.find((x) => String(x.id) === String(btn.dataset.addVar));
+      if (found) {
+        const normalized = {
+          ...found,
+          product_name: found.product_name || found.products?.name || found.name
+        };
+        cart = addOrUpdateCartItem(cart, normalized, 1);
+        renderCart();
+      }
+    });
   });
-})();
+}
+
+async function handleBarcodeLookup() {
+  const code = $('barcodeInput').value.trim();
+  if (!code) return showStatus('Barcode or SKU enter pannunga.', true);
+
+  try {
+    let variant = null;
+    if (invMod.getVariantByBarcode) {
+      variant = await invMod.getVariantByBarcode(code, getCurrentShopId());
+    }
+    if (!variant) {
+      variant = variantsCache.find(
+        (v) => String(v.barcode || '').toLowerCase() === code.toLowerCase() ||
+               String(v.sku || '').toLowerCase() === code.toLowerCase()
+      );
+    }
+    if (!variant) return showStatus(`No variant found for code: ${code}`, true);
+
+    cart = addOrUpdateCartItem(cart, {
+      ...variant,
+      product_name: variant.product_name || variant.products?.name || variant.name
+    }, 1);
+    $('barcodeInput').value = '';
+    renderCart();
+    showStatus(`Added to cart: ${variant.product_name || variant.name || code}`);
+  } catch (err) {
+    showStatus(`Lookup error: ${err.message}`, true);
+  }
+}
+
+async function handleAddVariant() {
+  const shop_id = getCurrentShopId();
+  if (!shop_id) return showStatus('First select or create a shop.', true);
+
+  const payload = {
+    shop_id,
+    product_name: $('prodName').value.trim(),
+    category: $('prodCategory').value.trim(),
+    size: $('varSize').value.trim(),
+    color: $('varColor').value.trim(),
+    barcode: $('varBarcode').value.trim(),
+    sku: $('varBarcode').value.trim(),
+    purchase_price: Number($('varPurchase').value || 0),
+    selling_price: Number($('varSelling').value || 0),
+    stock_qty: Number($('varStock').value || 0)
+  };
+
+  if (!payload.product_name || !payload.selling_price) {
+    return showStatus('Product name and selling price required.', true);
+  }
+
+  try {
+    const addFn = invMod.addProductVariant || invMod.createVariant || invMod.addVariant;
+    if (!addFn) throw new Error('inventory.js addProductVariant/createVariant function missing.');
+    await addFn(payload);
+    $('prodName').value = '';
+    $('varSize').value = '';
+    $('varColor').value = '';
+    $('varBarcode').value = '';
+    $('varPurchase').value = '';
+    $('varSelling').value = '';
+    $('varStock').value = '';
+    await refreshInventory();
+    showStatus('Variant saved to inventory.');
+  } catch (err) {
+    showStatus(`Save variant error: ${err.message}`, true);
+  }
+}
+
+function renderCart() {
+  const tbody = $('cartBody');
+  if (!cart.length) {
+    tbody.innerHTML = '<tr><td colspan="5" style="color:#6b7280;">Cart is empty.</td></tr>';
+  } else {
+    tbody.innerHTML = cart.map((item) => {
+      const label = [item.name, item.size, item.color].filter(Boolean).join(' · ');
+      const lineTotal = (Number(item.qty) * Number(item.selling_price)).toFixed(2);
+      return `
+        <tr>
+          <td>${label}</td>
+          <td>
+            <input type="number" min="1" value="${item.qty}" data-qty-id="${item.variant_id}" style="width:62px;padding:4px;" />
+          </td>
+          <td>₹${Number(item.selling_price).toFixed(2)}</td>
+          <td>₹${lineTotal}</td>
+          <td><button type="button" class="danger" data-del-id="${item.variant_id}">X</button></td>
+        </tr>
+      `;
+    }).join('');
+
+    tbody.querySelectorAll('[data-qty-id]').forEach((inp) => {
+      inp.addEventListener('change', () => {
+        cart = setCartItemQty(cart, inp.dataset.qtyId, Number(inp.value));
+        renderCart();
+      });
+    });
+
+    tbody.querySelectorAll('[data-del-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        cart = removeCartItem(cart, btn.dataset.delId);
+        renderCart();
+      });
+    });
+  }
+
+  const discount = Number($('discountInput').value || 0);
+  const gstRate = Number($('gstInput').value || 0);
+  const t = calculateCartTotals(cart, discount, gstRate);
+
+  $('subtotalVal').textContent = t.subtotal.toFixed(2);
+  $('discountVal').textContent = t.discountAmount.toFixed(2);
+  $('gstRateVal').textContent = t.gstRate;
+  $('gstVal').textContent = t.gstAmount.toFixed(2);
+  $('grandTotalVal').textContent = t.grandTotal.toFixed(2);
+}
+
+async function handleCheckout() {
+  try {
+    setCurrentShopId(getCurrentShopId());
+    const result = await createInvoice({
+      items: cart,
+      discountAmount: Number($('discountInput').value || 0),
+      gstRate: Number($('gstInput').value || 0),
+      paymentMode: $('paymentMode').value,
+      customerPhone: $('customerPhone').value.trim()
+    });
+    cart = [];
+    $('customerPhone').value = '';
+    $('discountInput').value = '0';
+    renderCart();
+    await refreshInventory();
+    showStatus(`Invoice created! Grand Total: ₹${result.totals.grandTotal.toFixed(2)}`);
+  } catch (err) {
+    showStatus(`Billing error: ${err.message}`, true);
+  }
+}
+
+$('shopSelect').addEventListener('change', async (e) => {
+  setCurrentShopId(e.target.value);
+  await refreshInventory();
+});
+$('refreshShopsBtn').addEventListener('click', initShops);
+$('createShopBtn').addEventListener('click', handleCreateShop);
+$('loadInventoryBtn').addEventListener('click', refreshInventory);
+$('scanLookupBtn').addEventListener('click', handleBarcodeLookup);
+$('barcodeInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') handleBarcodeLookup();
+});
+$('addVariantBtn').addEventListener('click', handleAddVariant);
+$('discountInput').addEventListener('input', renderCart);
+$('gstInput').addEventListener('input', renderCart);
+$('checkoutBtn').addEventListener('click', handleCheckout);
+
+renderCart();
+initShops();
