@@ -2,13 +2,16 @@ create extension if not exists "pgcrypto";
 
 create table if not exists public.shops (
   id uuid primary key default gen_random_uuid(),
-  owner_id uuid not null references auth.users(id) on delete cascade,
+  owner_id uuid references auth.users(id) on delete cascade,
   shop_name text not null,
   address text,
   gstin text,
   phone text,
   created_at timestamptz not null default now()
 );
+
+alter table public.shops
+  add column if not exists owner_id uuid references auth.users(id) on delete cascade;
 
 create table if not exists public.products (
   id uuid primary key default gen_random_uuid(),
@@ -69,9 +72,11 @@ alter table public.product_variants enable row level security;
 alter table public.invoices enable row level security;
 alter table public.invoice_items enable row level security;
 
+drop policy if exists "shops_owner_all" on public.shops;
 create policy "shops_owner_all" on public.shops
   for all using (owner_id = auth.uid()) with check (owner_id = auth.uid());
 
+drop policy if exists "products_shop_owner_all" on public.products;
 create policy "products_shop_owner_all" on public.products
   for all using (
     exists (select 1 from public.shops s where s.id = shop_id and s.owner_id = auth.uid())
@@ -79,6 +84,7 @@ create policy "products_shop_owner_all" on public.products
     exists (select 1 from public.shops s where s.id = shop_id and s.owner_id = auth.uid())
   );
 
+drop policy if exists "variants_shop_owner_all" on public.product_variants;
 create policy "variants_shop_owner_all" on public.product_variants
   for all using (
     exists (select 1 from public.shops s where s.id = shop_id and s.owner_id = auth.uid())
@@ -86,6 +92,7 @@ create policy "variants_shop_owner_all" on public.product_variants
     exists (select 1 from public.shops s where s.id = shop_id and s.owner_id = auth.uid())
   );
 
+drop policy if exists "invoices_shop_owner_all" on public.invoices;
 create policy "invoices_shop_owner_all" on public.invoices
   for all using (
     exists (select 1 from public.shops s where s.id = shop_id and s.owner_id = auth.uid())
@@ -93,6 +100,7 @@ create policy "invoices_shop_owner_all" on public.invoices
     exists (select 1 from public.shops s where s.id = shop_id and s.owner_id = auth.uid())
   );
 
+drop policy if exists "invoice_items_shop_owner_all" on public.invoice_items;
 create policy "invoice_items_shop_owner_all" on public.invoice_items
   for all using (
     exists (select 1 from public.shops s where s.id = shop_id and s.owner_id = auth.uid())
