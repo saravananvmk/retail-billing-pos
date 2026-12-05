@@ -27,6 +27,16 @@ function getInvSvc() {
   return window.InventoryService || {};
 }
 
+function getSupabaseClient() {
+  return (
+    window.AuthService?.client ||
+    window.AuthService?.supabase ||
+    window.supabaseClient ||
+    window.supabase ||
+    null
+  );
+}
+
 function getCurrentShopId() {
   const svc = getShopSvc();
   const fromSvc = typeof svc.getActiveShopId === 'function' ? svc.getActiveShopId() : null;
@@ -52,10 +62,10 @@ function setCurrentShopId(shopId) {
 async function callFirstAvailable(obj, methodNames, ...args) {
   for (const name of methodNames) {
     if (obj && typeof obj[name] === 'function') {
-      return await obj[name](...args);
+      return { called: true, value: await obj[name](...args) };
     }
   }
-  return undefined;
+  return { called: false, value: undefined };
 }
 
 async function initShops() {
@@ -66,14 +76,23 @@ async function initShops() {
       'loadShops',
       'listShops',
       'fetchShops',
+      'getShops',
       'init'
     ]);
 
-    const shops = Array.isArray(res)
-      ? res
-      : Array.isArray(res?.shops)
-      ? res.shops
-      : [];
+    let shops = [];
+    if (Array.isArray(res.value)) {
+      shops = res.value;
+    } else if (Array.isArray(res.value?.shops)) {
+      shops = res.value.shops;
+    } else {
+      const sb = getSupabaseClient();
+      if (sb?.from) {
+        const { data, error } = await sb.from('shops').select('*');
+        if (error) throw error;
+        shops = data || [];
+      }
+    }
 
     const select = $('shopSelect');
     select.innerHTML = '';
@@ -104,18 +123,54 @@ async function handleCreateShop() {
   const address = $('newShopAddress').value.trim();
   const gstin = $('newShopGstin').value.trim();
 
-  if (!shop_name) return showStatus('Shop name enter pannunga.', true);
+  if (!shop_name) {
+    showStatus('Shop name enter pannunga.', true);
+    return;
+  }
+
+  showStatus('Creating shop...');
 
   try {
     const svc = getShopSvc();
-    const created = await callFirstAvailable(
+    const payload = { shop_name, name: shop_name, phone, address, gstin };
+    const res = await callFirstAvailable(
       svc,
-      ['createShop', 'addShop', 'saveShop'],
-      { shop_name, phone, address, gstin }
+      ['createShop', 'addShop', 'saveShop', 'insertShop'],
+      payload
     );
-    if (!created) throw new Error('ShopService createShop method kidaikkavillai.');
 
-    const createdId = created.id || created.shop?.id;
+    let created = res.value;
+
+    if (!res.called || !created) {
+      const sb = getSupabaseClient();
+      if (!sb?.auth || !sb?.from) {
+        throw new Error('ShopService method kidaikkavillai matrum Supabase client illai.');
+      }
+
+      const { data: sessionData, error: sessErr } = await sb.auth.getSession();
+      if (sessErr) throw sessErr;
+      const userId = sessionData?.session?.user?.id;
+      if (!userId) {
+        throw new Error('Active user session illai. Mudhalla login panni try pannunga.');
+      }
+
+      const { data, error } = await sb
+        .from('shops')
+        .insert({
+          owner_id: userId,
+          shop_name,
+          phone: phone || null,
+          address: address || null,
+          gstin: gstin || null
+        })
+        .select()
+        .single();
+
+      if (error) throw error;
+      created = data;
+    }
+
+    const createdId = created?.id || created?.shop?.id || created?.data?.id;
     if (createdId) setCurrentShopId(createdId);
 
     $('newShopName').value = '';
@@ -142,12 +197,12 @@ async function refreshInventory() {
       shopId
     );
 
-    variantsCache = Array.isArray(res)
-      ? res
-      : Array.isArray(res?.variants)
-      ? res.variants
-      : Array.isArray(res?.items)
-      ? res.items
+    variantsCache = Array.isArray(res.value)
+      ? res.value
+      : Array.isArray(res.value?.variants)
+      ? res.value.variants
+      : Array.isArray(res.value?.items)
+      ? res.value.items
       : [];
 
     renderInventoryTable(variantsCache);
@@ -218,13 +273,14 @@ async function handleBarcodeLookup() {
   try {
     const svc = getInvSvc();
     const shopId = getCurrentShopId();
-    let variant = await callFirstAvailable(
+    const res = await callFirstAvailable(
       svc,
       ['getVariantByBarcode', 'findByBarcode', 'lookupBarcode'],
       code,
       shopId
     );
 
+    let variant = res.value;
     if (!variant) {
       variant = variantsCache.find(
         (v) =>
@@ -275,12 +331,12 @@ async function handleAddVariant() {
 
   try {
     const svc = getInvSvc();
-    const saved = await callFirstAvailable(
+    const res = await callFirstAvailable(
       svc,
       ['addProductVariant', 'saveVariant', 'createVariant', 'addVariant'],
       payload
     );
-    if (!saved) throw new Error('InventoryService add/save variant method kidaikkavillai.');
+    if (!res.value) throw new Error('InventoryService add/save variant method kidaikkavillai.');
 
     $('prodName').value = '';
     $('varSize').value = '';
