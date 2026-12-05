@@ -1,5 +1,3 @@
-import * as shopMod from './shop.js';
-import * as invMod from './inventory.js';
 import {
   calculateCartTotals,
   addOrUpdateCartItem,
@@ -21,41 +19,82 @@ function showStatus(msg, isError = false) {
   bar.textContent = msg;
 }
 
+function getShopSvc() {
+  return window.ShopService || {};
+}
+
+function getInvSvc() {
+  return window.InventoryService || {};
+}
+
 function getCurrentShopId() {
+  const svc = getShopSvc();
+  const fromSvc = typeof svc.getActiveShopId === 'function' ? svc.getActiveShopId() : null;
   return (
     $('shopSelect').value ||
-    (shopMod.getActiveShopId ? shopMod.getActiveShopId() : localStorage.getItem('active_shop_id'))
+    fromSvc ||
+    localStorage.getItem('retail_pos_active_shop_id') ||
+    localStorage.getItem('active_shop_id') ||
+    ''
   );
 }
 
 function setCurrentShopId(shopId) {
   if (!shopId) return;
+  localStorage.setItem('retail_pos_active_shop_id', shopId);
   localStorage.setItem('active_shop_id', shopId);
-  if (shopMod.setActiveShopId) shopMod.setActiveShopId(shopId);
+  const svc = getShopSvc();
+  if (typeof svc.setActiveShopId === 'function') {
+    svc.setActiveShopId(shopId);
+  }
+}
+
+async function callFirstAvailable(obj, methodNames, ...args) {
+  for (const name of methodNames) {
+    if (obj && typeof obj[name] === 'function') {
+      return await obj[name](...args);
+    }
+  }
+  return undefined;
 }
 
 async function initShops() {
   try {
-    const fetchShopsFn = shopMod.getUserShops || shopMod.listShops || shopMod.fetchShops;
-    const shops = fetchShopsFn ? await fetchShopsFn() : [];
+    const svc = getShopSvc();
+    const res = await callFirstAvailable(svc, [
+      'getUserShops',
+      'loadShops',
+      'listShops',
+      'fetchShops',
+      'init'
+    ]);
+
+    const shops = Array.isArray(res)
+      ? res
+      : Array.isArray(res?.shops)
+      ? res.shops
+      : [];
+
     const select = $('shopSelect');
     select.innerHTML = '';
 
     const savedId = getCurrentShopId();
-    for (const s of shops || []) {
+    for (const s of shops) {
       const opt = document.createElement('option');
       opt.value = s.id;
       opt.textContent = s.shop_name || s.name || s.id;
-      if (s.id === savedId) opt.selected = true;
+      if (String(s.id) === String(savedId)) opt.selected = true;
       select.appendChild(opt);
     }
 
     if (select.value) {
       setCurrentShopId(select.value);
       await refreshInventory();
+    } else {
+      renderInventoryTable([]);
     }
   } catch (err) {
-    showStatus(`Shop load error: ${err.message}`, true);
+    showStatus(`Shop load error: ${err.message || err}`, true);
   }
 }
 
@@ -68,18 +107,26 @@ async function handleCreateShop() {
   if (!shop_name) return showStatus('Shop name enter pannunga.', true);
 
   try {
-    const createFn = shopMod.createShop || shopMod.addShop;
-    if (!createFn) throw new Error('shop.js createShop function missing.');
-    const created = await createFn({ shop_name, phone, address, gstin });
-    if (created?.id) setCurrentShopId(created.id);
+    const svc = getShopSvc();
+    const created = await callFirstAvailable(
+      svc,
+      ['createShop', 'addShop', 'saveShop'],
+      { shop_name, phone, address, gstin }
+    );
+    if (!created) throw new Error('ShopService createShop method kidaikkavillai.');
+
+    const createdId = created.id || created.shop?.id;
+    if (createdId) setCurrentShopId(createdId);
+
     $('newShopName').value = '';
     $('newShopPhone').value = '';
     $('newShopAddress').value = '';
     $('newShopGstin').value = '';
+
     await initShops();
     showStatus(`Shop created: ${shop_name}`);
   } catch (err) {
-    showStatus(`Create shop error: ${err.message}`, true);
+    showStatus(`Create shop error: ${err.message || err}`, true);
   }
 }
 
@@ -88,11 +135,24 @@ async function refreshInventory() {
   if (!shopId) return;
 
   try {
-    const listFn = invMod.listVariants || invMod.getInventory || invMod.listProductsWithVariants;
-    variantsCache = listFn ? (await listFn(shopId)) || [] : [];
+    const svc = getInvSvc();
+    const res = await callFirstAvailable(
+      svc,
+      ['listVariants', 'getVariants', 'getInventory', 'listInventory', 'loadInventory'],
+      shopId
+    );
+
+    variantsCache = Array.isArray(res)
+      ? res
+      : Array.isArray(res?.variants)
+      ? res.variants
+      : Array.isArray(res?.items)
+      ? res.items
+      : [];
+
     renderInventoryTable(variantsCache);
   } catch (err) {
-    showStatus(`Inventory load error: ${err.message}`, true);
+    showStatus(`Inventory load error: ${err.message || err}`, true);
   }
 }
 
@@ -125,8 +185,8 @@ function renderInventoryTable(rows) {
               <td>${title}</td>
               <td>${varLabel || '-'}</td>
               <td>${code}</td>
-              <td>₹${Number(v.selling_price || 0).toFixed(2)}</td>
-              <td>${v.stock_qty ?? 0}</td>
+              <td>₹${Number(v.selling_price || v.price || 0).toFixed(2)}</td>
+              <td>${v.stock_qty ?? v.stock ?? 0}</td>
               <td><button type="button" data-add-var="${v.id}">+ Cart</button></td>
             </tr>
           `;
@@ -141,7 +201,8 @@ function renderInventoryTable(rows) {
       if (found) {
         const normalized = {
           ...found,
-          product_name: found.product_name || found.products?.name || found.name
+          product_name: found.product_name || found.products?.name || found.name,
+          selling_price: Number(found.selling_price ?? found.price ?? 0)
         };
         cart = addOrUpdateCartItem(cart, normalized, 1);
         renderCart();
@@ -155,27 +216,39 @@ async function handleBarcodeLookup() {
   if (!code) return showStatus('Barcode or SKU enter pannunga.', true);
 
   try {
-    let variant = null;
-    if (invMod.getVariantByBarcode) {
-      variant = await invMod.getVariantByBarcode(code, getCurrentShopId());
-    }
+    const svc = getInvSvc();
+    const shopId = getCurrentShopId();
+    let variant = await callFirstAvailable(
+      svc,
+      ['getVariantByBarcode', 'findByBarcode', 'lookupBarcode'],
+      code,
+      shopId
+    );
+
     if (!variant) {
       variant = variantsCache.find(
-        (v) => String(v.barcode || '').toLowerCase() === code.toLowerCase() ||
-               String(v.sku || '').toLowerCase() === code.toLowerCase()
+        (v) =>
+          String(v.barcode || '').toLowerCase() === code.toLowerCase() ||
+          String(v.sku || '').toLowerCase() === code.toLowerCase()
       );
     }
+
     if (!variant) return showStatus(`No variant found for code: ${code}`, true);
 
-    cart = addOrUpdateCartItem(cart, {
-      ...variant,
-      product_name: variant.product_name || variant.products?.name || variant.name
-    }, 1);
+    cart = addOrUpdateCartItem(
+      cart,
+      {
+        ...variant,
+        product_name: variant.product_name || variant.products?.name || variant.name,
+        selling_price: Number(variant.selling_price ?? variant.price ?? 0)
+      },
+      1
+    );
     $('barcodeInput').value = '';
     renderCart();
     showStatus(`Added to cart: ${variant.product_name || variant.name || code}`);
   } catch (err) {
-    showStatus(`Lookup error: ${err.message}`, true);
+    showStatus(`Lookup error: ${err.message || err}`, true);
   }
 }
 
@@ -201,9 +274,14 @@ async function handleAddVariant() {
   }
 
   try {
-    const addFn = invMod.addProductVariant || invMod.createVariant || invMod.addVariant;
-    if (!addFn) throw new Error('inventory.js addProductVariant/createVariant function missing.');
-    await addFn(payload);
+    const svc = getInvSvc();
+    const saved = await callFirstAvailable(
+      svc,
+      ['addProductVariant', 'saveVariant', 'createVariant', 'addVariant'],
+      payload
+    );
+    if (!saved) throw new Error('InventoryService add/save variant method kidaikkavillai.');
+
     $('prodName').value = '';
     $('varSize').value = '';
     $('varColor').value = '';
@@ -211,10 +289,11 @@ async function handleAddVariant() {
     $('varPurchase').value = '';
     $('varSelling').value = '';
     $('varStock').value = '';
+
     await refreshInventory();
     showStatus('Variant saved to inventory.');
   } catch (err) {
-    showStatus(`Save variant error: ${err.message}`, true);
+    showStatus(`Save variant error: ${err.message || err}`, true);
   }
 }
 
@@ -223,21 +302,23 @@ function renderCart() {
   if (!cart.length) {
     tbody.innerHTML = '<tr><td colspan="5" style="color:#6b7280;">Cart is empty.</td></tr>';
   } else {
-    tbody.innerHTML = cart.map((item) => {
-      const label = [item.name, item.size, item.color].filter(Boolean).join(' · ');
-      const lineTotal = (Number(item.qty) * Number(item.selling_price)).toFixed(2);
-      return `
-        <tr>
-          <td>${label}</td>
-          <td>
-            <input type="number" min="1" value="${item.qty}" data-qty-id="${item.variant_id}" style="width:62px;padding:4px;" />
-          </td>
-          <td>₹${Number(item.selling_price).toFixed(2)}</td>
-          <td>₹${lineTotal}</td>
-          <td><button type="button" class="danger" data-del-id="${item.variant_id}">X</button></td>
-        </tr>
-      `;
-    }).join('');
+    tbody.innerHTML = cart
+      .map((item) => {
+        const label = [item.name, item.size, item.color].filter(Boolean).join(' · ');
+        const lineTotal = (Number(item.qty) * Number(item.selling_price)).toFixed(2);
+        return `
+          <tr>
+            <td>${label}</td>
+            <td>
+              <input type="number" min="1" value="${item.qty}" data-qty-id="${item.variant_id}" style="width:62px;padding:4px;" />
+            </td>
+            <td>₹${Number(item.selling_price).toFixed(2)}</td>
+            <td>₹${lineTotal}</td>
+            <td><button type="button" class="danger" data-del-id="${item.variant_id}">X</button></td>
+          </tr>
+        `;
+      })
+      .join('');
 
     tbody.querySelectorAll('[data-qty-id]').forEach((inp) => {
       inp.addEventListener('change', () => {
@@ -282,7 +363,7 @@ async function handleCheckout() {
     await refreshInventory();
     showStatus(`Invoice created! Grand Total: ₹${result.totals.grandTotal.toFixed(2)}`);
   } catch (err) {
-    showStatus(`Billing error: ${err.message}`, true);
+    showStatus(`Billing error: ${err.message || err}`, true);
   }
 }
 
