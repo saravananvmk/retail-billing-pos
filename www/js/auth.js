@@ -26,6 +26,57 @@
     _onReadyCb: null,
 
     /**
+     * Handle OAuth callback URLs (PKCE auth code or hash tokens)
+     */
+    async handleAuthCallbackUrl(url) {
+      if (!url) return;
+      try {
+        const extractParam = (targetUrl, key) => {
+          const match = targetUrl.match(new RegExp('[?&#]' + key + '=([^&#]+)'));
+          return match ? decodeURIComponent(match[1]) : null;
+        };
+
+        const code = extractParam(url, 'code');
+        const accessToken = extractParam(url, 'access_token');
+        const refreshToken = extractParam(url, 'refresh_token');
+
+        if (code) {
+          const { data, error } = await sbClient.auth.exchangeCodeForSession(code);
+          if (error) {
+            console.error('exchangeCodeForSession failed:', error.message);
+          } else if (data && data.session) {
+            this.session = data.session;
+          }
+        } else if (accessToken && refreshToken) {
+          const { data, error } = await sbClient.auth.setSession({
+            access_token: accessToken,
+            refresh_token: refreshToken
+          });
+          if (error) {
+            console.error('setSession with tokens failed:', error.message);
+          } else if (data && data.session) {
+            this.session = data.session;
+          }
+        } else if (url.includes('auth-callback')) {
+          try {
+            await sbClient.auth.exchangeCodeForSession(url);
+          } catch (e) {
+            console.warn('Direct url code exchange attempt failed:', e);
+          }
+        }
+
+        const { data: sessData } = await sbClient.auth.getSession();
+        if (sessData && sessData.session) {
+          this.session = sessData.session;
+        }
+
+        await this.resolveShopAndRender(this._onReadyCb);
+      } catch (err) {
+        console.error('handleAuthCallbackUrl exception:', err);
+      }
+    },
+
+    /**
      * Initialize authentication state, deep link listeners, and auth observers
      */
     async init(onReady) {
@@ -40,20 +91,29 @@
         this.session = null;
       }
 
-      // Capacitor Deep Link listener for OAuth redirect (e.g. com.retailpos.app://auth-callback)
-      if (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App) {
-        window.Capacitor.Plugins.App.addListener('appUrlOpen', async ({ url }) => {
-          if (url && (url.includes('code=') || url.includes('access_token=') || url.includes('auth-callback'))) {
-            try {
-              await sbClient.auth.exchangeCodeForSession(url);
-              const { data } = await sbClient.auth.getSession();
-              this.session = data.session || null;
-              await this.resolveShopAndRender(this._onReadyCb);
-            } catch (exErr) {
-              console.error('Error exchanging OAuth code:', exErr);
-            }
-          }
-        });
+      // Setup deep link handler for Capacitor App plugin (appUrlOpen)
+      const onUrlOpen = async (url) => {
+        if (url && (url.includes('code=') || url.includes('access_token=') || url.includes('auth-callback'))) {
+          await this.handleAuthCallbackUrl(url);
+        }
+      };
+
+      const appPlugin = window.Capacitor?.Plugins?.App || window.Capacitor?.App;
+      if (appPlugin && typeof appPlugin.addListener === 'function') {
+        appPlugin.addListener('appUrlOpen', ({ url }) => onUrlOpen(url));
+      }
+
+      window.addEventListener('appUrlOpen', (event) => {
+        const url = event && (event.url || (event.detail && event.detail.url));
+        if (url) onUrlOpen(url);
+      });
+
+      // Check if current browser/webview window URL contains auth callback params
+      if (window.location && (window.location.search || window.location.hash)) {
+        const currentUrl = window.location.href;
+        if (currentUrl.includes('code=') || currentUrl.includes('access_token=')) {
+          await this.handleAuthCallbackUrl(currentUrl);
+        }
       }
 
       // Supabase Auth State Change Listener
@@ -68,7 +128,7 @@
     },
 
     /**
-     * 2. Google OAuth Sign-in
+     * Google OAuth Sign-in
      */
     async signInWithGoogle() {
       try {
@@ -96,7 +156,7 @@
     },
 
     /**
-     * 3. Send Phone Mobile OTP
+     * Send Phone Mobile OTP
      */
     async sendPhoneOtp(phoneInput) {
       if (!phoneInput) {
@@ -136,7 +196,7 @@
     },
 
     /**
-     * 4. Verify Phone Mobile OTP
+     * Verify Phone Mobile OTP
      */
     async verifyPhoneOtp(phoneInput, otpInput) {
       const phone = String(phoneInput || '').trim().replace(/[\s-]/g, '');
